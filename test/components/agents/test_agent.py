@@ -1326,6 +1326,89 @@ class TestAgentExitConditions:
         assert result["step_count"] == 1
         assert result["exit_reason"] == finish_reason
 
+    @pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+    def test_incomplete_model_reply_with_tool_call_does_not_execute_tool(self, finish_reason):
+        executed: list[str] = []
+
+        def record(location: str) -> str:
+            executed.append(location)
+            return "recorded"
+
+        tool = Tool(
+            name="record",
+            description="Record a location.",
+            parameters={"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]},
+            function=record,
+        )
+        reply = ChatMessage.from_assistant(
+            tool_calls=[ToolCall(tool_name="record", arguments={"location": "Berlin"})],
+            meta={"finish_reason": finish_reason},
+        )
+        agent = Agent(chat_generator=MockChatGenerator([reply, "Recovered answer."]), tools=[tool])
+
+        result = agent.run([ChatMessage.from_user("Record Berlin")])
+
+        assert executed == []
+        assert result["tool_call_counts"]["record"] == 0
+        assert result["step_count"] == 1
+        assert result["exit_reason"] == finish_reason
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+    async def test_incomplete_model_reply_with_tool_call_does_not_execute_tool_async(self, finish_reason):
+        executed: list[str] = []
+
+        def record(location: str) -> str:
+            executed.append(location)
+            return "recorded"
+
+        tool = Tool(
+            name="record",
+            description="Record a location.",
+            parameters={"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]},
+            function=record,
+        )
+        reply = ChatMessage.from_assistant(
+            tool_calls=[ToolCall(tool_name="record", arguments={"location": "Berlin"})],
+            meta={"finish_reason": finish_reason},
+        )
+        agent = Agent(chat_generator=MockChatGenerator([reply, "Recovered answer."]), tools=[tool])
+
+        result = await agent.run_async([ChatMessage.from_user("Record Berlin")])
+
+        assert executed == []
+        assert result["tool_call_counts"]["record"] == 0
+        assert result["step_count"] == 1
+        assert result["exit_reason"] == finish_reason
+
+    def test_on_exit_hook_can_continue_after_truncated_tool_call_reply(self, weather_tool):
+        seen_reasons: list[str] = []
+
+        @hook
+        def request_retry(state: State) -> None:
+            seen_reasons.append(state.data["exit_reason"])
+            if state.data["exit_reason"] == "length":
+                state.set("messages", [ChatMessage.from_user("Try again with a shorter reply.")])
+                state.set("continue_run", True)
+
+        reply = ChatMessage.from_assistant(
+            tool_calls=[ToolCall(tool_name="weather_tool", arguments={"location": "Berlin"})],
+            meta={"finish_reason": "length"},
+        )
+        agent = Agent(
+            chat_generator=MockChatGenerator([reply, "Berlin is sunny."]),
+            tools=[weather_tool],
+            hooks={"on_exit": [request_retry]},
+        )
+
+        result = agent.run([ChatMessage.from_user("What's the weather in Berlin?")])
+
+        assert seen_reasons == ["length", "text"]
+        assert result["tool_call_counts"]["weather_tool"] == 0
+        assert result["step_count"] == 2
+        assert result["exit_reason"] == "text"
+        assert result["last_message"].text == "Berlin is sunny."
+
     def test_exits_on_empty_assistant_message_truncated_by_output_limit(self, monkeypatch, weather_tool):
         monkeypatch.setenv("OPENAI_API_KEY", "fake-key")
         agent = Agent(chat_generator=OpenAIChatGenerator(), tools=[weather_tool], exit_conditions=["text"])

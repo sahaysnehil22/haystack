@@ -178,14 +178,14 @@ def _consume_continue_run(state: State) -> bool:
 
 def _get_model_exit_reason(messages: list[ChatMessage]) -> str | None:
     """
-    Return the exit reason for a terminal assistant reply without tool calls.
+    Return the exit reason for a terminal assistant reply.
 
-    Incomplete generation reasons take precedence over text so callers can distinguish a partial response from a
-    complete answer. An empty response without a recognized terminal reason does not trigger an exit, preserving the
-    Agent's recovery behavior for malformed tool calls that a Chat Generator discarded.
+    Incomplete generation reasons take precedence over text and tool calls so callers can distinguish a partial
+    response from a complete answer, and so tool calls parsed from a truncated reply never execute. An empty
+    response without a recognized terminal reason does not trigger an exit, preserving the Agent's recovery
+    behavior for malformed tool calls that a Chat Generator discarded.
     """
-    # If the messages list is empty or the last message has tool calls, don't exit.
-    if not messages or any(message.tool_call for message in messages):
+    if not messages:
         return None
 
     last = messages[-1]
@@ -194,11 +194,16 @@ def _get_model_exit_reason(messages: list[ChatMessage]) -> str | None:
     if not last.is_from(ChatRole.ASSISTANT):
         return None
 
-    # If the finish reason on the last message is length or content_filter, exit with that reason.
+    # If the finish reason on the last message is length or content_filter, exit with that reason, even when the
+    # reply contains tool calls: generation was cut off, so later calls may be missing and none should run.
     if last.meta.get("finish_reason") == _EXIT_REASON_LENGTH:
         return _EXIT_REASON_LENGTH
     if last.meta.get("finish_reason") == _EXIT_REASON_CONTENT_FILTER:
         return _EXIT_REASON_CONTENT_FILTER
+
+    # A reply with tool calls is not a text exit; the Agent executes the calls and loops.
+    if any(message.tool_call for message in messages):
+        return None
 
     # If the last message has text, exit with the text reason.
     if last.text:
@@ -1132,7 +1137,8 @@ class Agent:
             _record_llm_usage(state=exe_context.state, llm_messages=llm_messages)
             _record_context_tokens(state=exe_context.state, llm_messages=llm_messages)
 
-            # Stop when there are no tools, or the model produced a terminal reply without tool calls.
+            # Stop when there are no tools, or the model produced a terminal reply (including an incomplete
+            # reply whose tool calls must not execute).
             model_exit_reason = _get_model_exit_reason(messages=llm_messages)
             if not current_tools or model_exit_reason is not None:
                 exe_context.counter += 1
@@ -1207,7 +1213,8 @@ class Agent:
             _record_llm_usage(state=exe_context.state, llm_messages=llm_messages)
             _record_context_tokens(state=exe_context.state, llm_messages=llm_messages)
 
-            # Stop when there are no tools, or the model produced a terminal reply without tool calls.
+            # Stop when there are no tools, or the model produced a terminal reply (including an incomplete
+            # reply whose tool calls must not execute).
             model_exit_reason = _get_model_exit_reason(messages=llm_messages)
             if not current_tools or model_exit_reason is not None:
                 exe_context.counter += 1

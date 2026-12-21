@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fix ``Agent`` executing tool calls parsed from a reply with
+    ``finish_reason="length"`` or ``finish_reason="content_filter"``.
+    The Agent now stops with that ``exit_reason`` before any tool runs,
+    unless an ``on_exit`` hook sets ``continue_run``.
